@@ -1,0 +1,5 @@
+Buddy.app/
+.build/
+dist/
+assets/vendor/
+.DS_Store
