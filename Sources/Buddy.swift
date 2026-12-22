@@ -50,6 +50,8 @@ final class BuddyView: NSView {
     var flameLean: CGFloat = 0            // flames trail away from his sideways motion (screen space, -1…1)
     var flameLen: CGFloat = 6             // flame length in art px: long at takeoff, short stubs as he arrives
     var laptop = -1, keys = 0             // laptop stage (-1 none, 0 closed, 1 half, 2 open), key flicker
+    var sleepStart: Double = -1           // asleep since (CACurrentMediaTime); -1 awake. Floating Zs
+    var head: (y: Int, x0: Int, x1: Int)? // top of his head in the current cell (where the Zs start)
     var hands: (Int, Int, Int) = (12, 31, 12)
     var cellW = 44, cellH = 34
     override var isFlipped: Bool { true }             // art coords: row 0 at the top
@@ -71,6 +73,7 @@ final class BuddyView: NSView {
             }
         }
         else if let c = cell { blit(c, cellRect, ctx) }
+        if sleepStart >= 0, let h = head { drawSleep(h) }
         if chuteLand >= 0 { drawChuteLanding(over: true) }
         if gogglesUp && !glider { drawGogglesUp() }
         if thrust { drawRockets() }
@@ -87,6 +90,32 @@ final class BuddyView: NSView {
     func px(_ x: Int, _ y: Int, _ color: NSColor) {
         color.setFill()
         NSRect(x: CGFloat(x) * PIXEL, y: CGFloat(y) * PIXEL, width: PIXEL, height: PIXEL).fill()
+    }
+
+    // Asleep: a Z drifts up off his head every 1.6 s. It sways, grows from small to big and fades
+    // out near the top. (A nightcap was tried on 18 Dec and dropped: he liked him plain.)
+    func drawSleep(_ h: (y: Int, x0: Int, x1: Int)) {
+        let t = CACurrentMediaTime() - sleepStart - 0.6, every = 1.6, life = 4.4
+        guard t >= 0 else { return }
+        let newest = Int(t / every), oldest = max(0, Int(ceil((t - life) / every)))
+        guard oldest <= newest else { return }
+        for i in oldest...newest {
+            let age = t - Double(i) * every, u = age / life
+            guard age >= 0, u < 1 else { continue }
+            let glyph = ZEDS[u < 0.3 ? 0 : (u < 0.62 ? 1 : 2)], n = glyph.count
+            let sway = Int((sin(age * 2.2 + Double(i) * 1.7) * 1.2).rounded())
+            let x = min(cellW - n, h.x1 + Int(u * 8) + sway)          // drifts out to the front, swaying
+            let bottom = h.y - 2 - Int(u * 22)                             // rises 22 rows
+            let a = CGFloat(u < 0.12 ? u / 0.12 : (u > 0.7 ? (1 - u) / 0.3 : 1))
+            let col = PALETTE["e"]!.withAlphaComponent(a)
+            for (r, row) in glyph.enumerated() {
+                for (c, ch) in row.enumerated() where ch != "." {
+                    // never mirrored (a backwards Z is an S): place the glyph by its mirrored anchor instead
+                    let ax = mirrored ? cellW - 1 - (x + n - 1) + c : x + c
+                    px(ax, CHUTE_ROWS + bottom - n + 1 + r, col)
+                }
+            }
+        }
     }
 
     func drawArt(_ rows: [String], ox: Int? = nil, topRow: Int, yOffset: ((Int) -> Int)? = nil) {
@@ -450,6 +479,10 @@ final class Buddy: NSObject {
         if anim == "hunch" {
             if view.laptop != 2 || view.keys != i { view.laptop = 2; view.keys = i; view.needsDisplay = true }
         } else if routine == 0 && view.laptop >= 0 { view.laptop = -1; view.needsDisplay = true }
+        if anim == "sleep" {           // the Zs move every tick
+            if view.sleepStart < 0 { view.sleepStart = CACurrentMediaTime() }
+            view.head = atlas.top(cell: cellIndex); view.needsDisplay = true
+        } else if view.sleepStart >= 0 { view.sleepStart = -1; view.needsDisplay = true }
         let c = atlas.cell(cellIndex)
         if c !== view.cell || view.mirrored != facingLeft { view.cell = c; view.mirrored = facingLeft; view.needsDisplay = true }
     }
@@ -480,6 +513,7 @@ final class Buddy: NSObject {
         if !moving {
             if let a = atlas.anims[anim], a.cells.count > 1, a.ms > 0 { hz = min(30, 1000.0 / Double(a.ms)) }
             if hz == 0, animUntil != nil { hz = 10 }
+            if anim == "sleep" { hz = 12 }         // floating Zs: smooth enough, still cheap
         }
         if hidden { hz = 0 }
         if hz == tickerHz { return }
@@ -731,6 +765,7 @@ final class Buddy: NSObject {
     func refreshPerch() {
         if let u = hiddenUntil, Date() >= u { setHidden(false) }
         writeStatus()
+        rescueIfOffScreen()
         if hidden || dragging || moving || routine != 0 { return }
         if manualPerch, let p = perch, p.windowID == 0 || windowRect(p.windowID) != nil { return }
         manualPerch = false
@@ -738,7 +773,7 @@ final class Buddy: NSObject {
         var p: Perch
         if let w = frontWindow() {
             let s = screenAt(CGPoint(x: w.rect.midX, y: w.rect.midY))
-            p = (isFullScreen(w.rect) ? nil : windowPerch(w)) ?? cornerPerch(on: s)
+            p = (isFullScreen(w.rect) ? nil : windowPerch(w).flatMap { onScreenPart($0, s) }) ?? cornerPerch(on: s)
             // with Accessibility: the top edge of the box he types in, inside the window
             if let c = elementCache, c.win == w.id, var ep = c.perch {
                 ep.windowID = w.id; p = ep
@@ -748,6 +783,35 @@ final class Buddy: NSObject {
             p = cornerPerch(on: NSScreen.main)
         }
         travel(to: p)
+    }
+
+    // 18 Dec: his display link only ticks while his window is on a display. A move that carried him off
+    // every screen (riding a window that slid away) froze there for good, and refreshPerch, which waits
+    // for moves to finish, never ran again: he was gone until a restart. If he's off every screen,
+    // drop whatever he was doing so refreshPerch brings him back in from the edge.
+    func onAnyScreen() -> Bool {
+        let f = window.frame
+        return NSScreen.screens.contains(where: { $0.frame.intersects(f) })
+    }
+
+    func rescueIfOffScreen() {
+        if hidden || dragging || perch == nil || onAnyScreen() { return }
+        if ProcessInfo.processInfo.environment["BUDDY_DEBUG_FIFO"] != nil { return }   // Record works off screen
+        cancelRoutine()
+        stopMotion()
+        view.chute = false; view.glider = false; view.thrust = false; view.bank = 0; view.needsDisplay = true
+        targetPerch = nil; perch = nil; manualPerch = false
+        pos = CGPoint(x: -500, y: -500); prevPos = pos       // "nowhere": travel() enters from the edge
+    }
+
+    // Only the part of a window's top edge that's over its screen: a window hanging off the side
+    // shouldn't send him off it. Nil when none of it is.
+    func onScreenPart(_ p: Perch, _ s: NSScreen?) -> Perch? {
+        guard let s = s else { return p }
+        let f = cgFrame(s)
+        var q = p
+        q.minX = max(p.minX, f.minX + BODY_W / 2 + 6); q.maxX = min(p.maxX, f.maxX - BODY_W / 2 - 6)
+        return q.minX <= q.maxX ? q : nil
     }
 
     func lookForElementPerch(_ w: Win) {
@@ -1160,6 +1224,8 @@ final class Buddy: NSObject {
                 pos.x += dx; pos.y += dy; prevPos = pos
                 if case .walk(let tx, let sp) = motion { motion = .walk(to: tx + dx, speed: sp) }
                 place()
+                // the window took him off every screen: don't ride it any further, find a new spot
+                if !onAnyScreen() { rescueIfOffScreen(); refreshPerch(); return }
                 perch!.y += dy; perch!.winX = r.minX; perch!.winY = r.minY; perch!.minX += dx; perch!.maxX += dx
                 if p.kind == "window" { perch!.maxX = min(perch!.maxX, r.maxX - BODY_W / 2 - 6) }
                 if pos.x > perch!.maxX, free { pos.x = perch!.maxX; prevPos = pos; place() }

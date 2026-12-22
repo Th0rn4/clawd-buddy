@@ -40,6 +40,14 @@ let PALETTE: [Character: NSColor] = [
     "Q": rgb(0xF0D9B5),   // canopy cream
     "S": rgb(0xA84A2E),   // canopy hem, orange
     "U": rgb(0xCDB693),   // canopy hem, cream
+    "e": rgb(0x6FA8DC),   // sleepy Zs
+]
+
+// Zs that float up off him while he sleeps: small, then bigger.
+let ZEDS: [[String]] = [
+    ["eeee", "..e.", ".e..", "eeee"],                    // (3 px is too small: it reads as an I)
+    ["eeeee", "...e.", "..e..", ".e...", "eeeee"],
+    ["eeeeee", "....e.", "...e..", "..e...", ".e....", "eeeeee"],
 ]
 
 // The parachute canopy, 22 wide. Strings are drawn from its ends to Clawd's raised hands.
@@ -203,6 +211,16 @@ final class Atlas {
             if xx >= 0, xx < cellW, yy >= 0, yy < cellH, masks[n][yy * cellW + xx] { return true }
         } }
         return false
+    }
+
+    // His head's top row and its left/right ends (art px, row 0 = top of the cell).
+    func top(cell n: Int) -> (y: Int, x0: Int, x1: Int)? {
+        guard n >= 0, n < masks.count else { return nil }
+        for y in 0..<cellH {
+            let xs = (0..<cellW).filter { masks[n][y * cellW + $0] }
+            if let l = xs.first, let r = xs.last { return (y, l, r) }
+        }
+        return nil
     }
 
     private func findHands(cell n: Int) -> (Int, Int, Int) {

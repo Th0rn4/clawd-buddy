@@ -19,7 +19,7 @@ turn        040_turn_around.gif         0-5         200
 # --- rest ---
 sit         109_emo_yawn.gif            0
 yawn        109_emo_yawn.gif            2-7         260  pad=1
-sleep       109_emo_yawn.gif            9-14        420  loop
+sleep       hand                        sleep                    0     # hand-drawn (hand-drawn.txt), still; the Zs are drawn in code
 wake        109_emo_yawn.gif            20-22       260
 stretch_up  031_stretch_tall.gif        0-8         160
 meditate    073_emo_meditate.gif        0-15        160  loop
